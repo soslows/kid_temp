@@ -30,6 +30,8 @@ from logic import (
     latest_record,
     med_cards,
     merge_records,
+    normalize_temperature_input,
+    normalize_time_input,
     note_join,
     note_split,
     parse_csv,
@@ -232,31 +234,62 @@ def main(page: ft.Page):
 
     # --- постоянные поля формы (создаём один раз: значения переживают перерисовку) ---
 
-    def hide_field_error(e=None):
-        """Правка поля снимает старую ошибку: она относилась к прежнему вводу.
+    text_error = ft.Text("", color=ERROR, size=14, visible=False)
+    text_edit_error = ft.Text("", color=ERROR, size=14)
 
-        Иначе «Введите число…» висело поверх уже правильного «36,6» до нажатия
-        «Записать» — тестер читал это как «поле не приняли» (нашлось 26.11).
+    def apply_normalized(field, normalizer, error):
+        """Приводит текст поля к «как надо» и снимает старую ошибку.
+
+        Точка превращается в запятую сразу при вводе, а не на сохранении: человек
+        видит «36,6» так же, как в истории (жалоба с живой проверки 01.12).
+        Длина строки при замене не меняется, поэтому курсор остаётся на месте.
+        Ошибка снимается при правке — она относилась к прежнему вводу, иначе
+        «Введите температуру…» висело поверх уже правильного «36,6» (26.11).
         """
-        if text_error.visible:
-            text_error.value = ""
-            text_error.visible = False
+        raw = field.value or ""
+        fixed = normalizer(raw)
+        changed = fixed != raw
+        had_error = error.visible
+        if changed:
+            field.value = fixed
+            field.selection = ft.TextSelection(base_offset=len(fixed), extent_offset=len(fixed))
+        if had_error:
+            error.value = ""
+            error.visible = False
+        if changed or had_error:
             page.update()
 
+    def on_temp_change(e):
+        apply_normalized(field_temp, normalize_temperature_input, text_error)
+
+    def on_time_change(e):
+        apply_normalized(field_time, normalize_time_input, text_error)
+
+    def on_edit_temp_change(e):
+        apply_normalized(field_edit_temp, normalize_temperature_input, text_edit_error)
+
+    def on_edit_time_change(e):
+        apply_normalized(field_edit_time, normalize_time_input, text_edit_error)
+
+    # Клавиатура числовая: на части прошивок DATETIME открывается без запятой и без
+    # двоеточия (жалоба с живой проверки 01.12), а решение владелицы — «запятая у всех
+    # одинаково, цифровая клавиатура остаётся». Запятую даём фильтром и нормализацией.
     field_temp = ft.TextField(
         label="Температура, °C",
         hint_text="36,6",
-        keyboard_type=ft.KeyboardType.DATETIME,  # клавиатура с запятой
+        keyboard_type=ft.KeyboardType.NUMBER,
+        input_filter=ft.InputFilter(regex_string=r"[0-9.,]", allow=True),
         expand=True,
-        on_change=hide_field_error,
+        on_change=on_temp_change,
         **field_style(),
     )
     field_time = ft.TextField(
         label="Время",
-        hint_text="13:40",
-        keyboard_type=ft.KeyboardType.DATETIME,  # на iPhone клавиатура с «:»
-        width=150,
-        on_change=hide_field_error,
+        hint_text="14:45 или 1445",
+        keyboard_type=ft.KeyboardType.NUMBER,
+        input_filter=ft.InputFilter(regex_string=r"[0-9:., ]", allow=True),
+        width=170,
+        on_change=on_time_change,
         **field_style(),
     )
     field_note = ft.TextField(
@@ -264,18 +297,24 @@ def main(page: ft.Page):
         hint_text="например, нурофен 5 мл",
         **field_style(),
     )
-    text_error = ft.Text("", color=ERROR, size=14, visible=False)
     text_backup = ft.Text("", color=TEXT2, size=14)
 
-    field_edit_temp = ft.TextField(label="Температура, °C", keyboard_type=ft.KeyboardType.DATETIME, **field_style())
+    field_edit_temp = ft.TextField(
+        label="Температура, °C",
+        keyboard_type=ft.KeyboardType.NUMBER,
+        input_filter=ft.InputFilter(regex_string=r"[0-9.,]", allow=True),
+        on_change=on_edit_temp_change,
+        **field_style(),
+    )
     field_edit_time = ft.TextField(
         label="Время, например 19:00",
         hint_text="пусто = оставить как было",
-        keyboard_type=ft.KeyboardType.DATETIME,
+        keyboard_type=ft.KeyboardType.NUMBER,
+        input_filter=ft.InputFilter(regex_string=r"[0-9:., ]", allow=True),
+        on_change=on_edit_time_change,
         **field_style(),
     )
     field_edit_note = ft.TextField(label="Заметка", **field_style())
-    text_edit_error = ft.Text("", color=ERROR, size=14)
 
     # --- каркас: прокручиваемое тело вкладки + нижняя капсула-навигация ---
     body = ft.Column(spacing=0, expand=True, scroll=ft.ScrollMode.AUTO)
@@ -771,7 +810,7 @@ def main(page: ft.Page):
         """Кнопка «Записать измерение»: проверяем температуру и сохраняем запись."""
         temp = parse_temperature(field_temp.value)
         if temp is None:
-            text_error.value = "Введите число, например 36,6 (от 30 до 45)."
+            text_error.value = "Введите температуру, например 36,6"
             text_error.visible = True
             page.update()
             return
@@ -782,7 +821,7 @@ def main(page: ft.Page):
         if dt_str is None:
             # два разных случая — и два разных текста: человек должен понять, что править
             if parse_time_hhmm(time_text) is None:
-                text_error.value = "Время не понял: нужно 19:00 (можно 19.00)."
+                text_error.value = "Время не понял: нужно 14:45 (можно 1445)."
             else:
                 text_error.value = "Это время ещё не наступило — сейчас {}.".format(now.strftime("%H:%M"))
             text_error.visible = True
@@ -901,7 +940,7 @@ def main(page: ft.Page):
         row = state["edit"]
         temp = parse_temperature(field_edit_temp.value)
         if temp is None:
-            text_edit_error.value = "Введите число, например 36,6 (от 30 до 45)."
+            text_edit_error.value = "Введите температуру, например 36,6"
             page.update()
             return
         edit_time_text = (field_edit_time.value or "").strip()
@@ -910,7 +949,7 @@ def main(page: ft.Page):
         if new_dt is None:
             # пусто = «оставить как было», поэтому None — это либо непонятная запись, либо будущее
             if parse_time_hhmm(edit_time_text) is None:
-                text_edit_error.value = "Время не понял: нужно 19:00 (можно 19.00)."
+                text_edit_error.value = "Время не понял: нужно 14:45 (можно 1445)."
             else:
                 text_edit_error.value = "Это время ещё не наступило — сейчас {}.".format(now.strftime("%H:%M"))
             page.update()
@@ -1120,14 +1159,30 @@ def main(page: ft.Page):
             tight=True,
         )
 
+    def dialog_scroll_block(block):
+        """Контент диалога в прокручиваемом блоке ограниченной высоты.
+
+        Раньше текст рос как хочет: на маленьком экране с крупным шрифтом
+        последний абзац подлезал под кнопку «Закрыть» (скриншот живой проверки).
+        Теперь блок не выше 55% экрана — что не влезло, прокручивается,
+        а кнопки живут в actions и пересечься с текстом не могут.
+        """
+        screen = getattr(page, "height", None) or 800
+        return ft.Container(
+            content=ft.Column([block], scroll=ft.ScrollMode.AUTO, spacing=0),
+            width=300,
+            height=min(screen * 0.55, 480),
+            # отступ справа: полоса прокрутки не наезжает на текст
+            padding=ft.Padding(0, 0, 4, 0),
+            alignment=ft.Alignment.TOP_LEFT,
+        )
+
     def flags_dialog():
         """Окно «Срочно к врачу» — своя строка в настройках, не на первом экране."""
         return ft.AlertDialog(
             title=ft.Text("Срочно к врачу"),
-            content=ft.Container(flags_block(), width=300),
+            content=dialog_scroll_block(flags_block()),
             actions=[ft.TextButton("Закрыть", on_click=close_dlg)],
-            # на маленьком экране список не влезает целиком — пусть прокручивается
-            scrollable=True,
         )
 
     def open_flags(e):
@@ -1139,11 +1194,8 @@ def main(page: ft.Page):
         """Окно «Важно: о здоровье» — открывается из шестерёнки в любой момент."""
         return ft.AlertDialog(
             title=ft.Text("Важно: о здоровье"),
-            content=ft.Container(disclaimer_block(), width=300),
+            content=dialog_scroll_block(disclaimer_block()),
             actions=[ft.TextButton("Закрыть", on_click=close_dlg)],
-            # список красных флагов длиной в экран: пусть прокручивается,
-            # а не упирается в границы диалога на маленьком телефоне
-            scrollable=True,
         )
 
     def open_health(e):

@@ -24,6 +24,23 @@ check("пусто -> None", parse_temperature("") is None)
 check("29,9 слишком низко -> None", parse_temperature("29,9") is None)
 check("45,1 слишком высоко -> None", parse_temperature("45,1") is None)
 
+# --- слитная запись без разделителя: так приходит текст с цифровой клавиатуры ---
+check("«366» -> 36.6 (три цифры читаем как xx,x)", parse_temperature("366") == 36.6)
+check("«385» -> 38.5", parse_temperature("385") == 38.5)
+check("«38» -> 38.0 (две цифры — целое)", parse_temperature("38") == 38.0)
+check("«3665» -> None (четыре цифры не угадываем)", parse_temperature("3665") is None)
+check("«999» -> None", parse_temperature("999") is None)
+check("«36,» -> 36.0 (разделитель без дробной части)", parse_temperature("36,") == 36.0)
+
+# --- живая нормализация поля температуры: точка -> запятая, один разделитель ---
+from logic import normalize_temperature_input, normalize_time_input
+check("ввод «36.6» -> в поле «36,6»", normalize_temperature_input("36.6") == "36,6")
+check("ввод «366» не трогаем (пусть решает parse)", normalize_temperature_input("366") == "366")
+check("лишняя точка в конце не мешает", normalize_temperature_input("36,6.") == "36,6")
+check("второй разделитель отбрасываем, цифры остаются", normalize_temperature_input("36.6.6") == "36,66")
+check("пусто -> пусто", normalize_temperature_input("") == "")
+check("мусор выкидываем", normalize_temperature_input("3a6!6") == "366")
+
 # --- format_temperature ---
 check("38.5 -> «38,5»", format_temperature(38.5) == "38,5")
 check("36 -> «36,0»", format_temperature(36.0) == "36,0")
@@ -145,6 +162,17 @@ check("«abc» -> None", parse_time_hhmm("abc") is None)
 check("«19» -> None (две цифры — непонятно, 19:00 или 01:09)", parse_time_hhmm("19") is None)
 check("«19.00.00» -> None (три части)", parse_time_hhmm("19.00.00") is None)
 check("«19000» -> None (пять цифр)", parse_time_hhmm("19000") is None)
+# --- слитная запись и живая нормализация поля времени (цифровая клавиатура) ---
+check("«1445» -> «14:45» (слитно, четыре цифры)", parse_time_hhmm("1445") == "14:45")
+check("«9:5» -> «09:05»", parse_time_hhmm("9:5") == "09:05")
+check("«2400» -> None (часов 24 не бывает)", parse_time_hhmm("2400") is None)
+check("«2570» -> None (минут 70 не бывает)", parse_time_hhmm("2570") is None)
+check("ввод «1445» -> в поле «14:45»", normalize_time_input("1445") == "14:45")
+check("ввод «930» -> в поле «9:30»", normalize_time_input("930") == "9:30")
+check("ввод «19.00» -> в поле «19:00»", normalize_time_input("19.00") == "19:00")
+check("ввод «19,00» -> в поле «19:00»", normalize_time_input("19,00") == "19:00")
+check("недонабранное «144» не превращаем в «1:44»", normalize_time_input("144") == "144")
+check("пусто -> пусто", normalize_time_input("") == "")
 # и сквозная проверка: время с точкой доходит до записи
 check("«19.00» в записи -> 19:00", record_datetime("19.00", datetime(2026, 11, 22, 21, 0)) == "2026-11-22 19:00")
 check("«19.00» в правке -> 19:00",

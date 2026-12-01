@@ -6,10 +6,24 @@ from datetime import datetime, timedelta
 
 
 def parse_temperature(text):
-    """Превращает текст «36,6» или «36.6» в число. Ошибка — возвращает None."""
+    """Текст с поля -> число: «36,6», «36.6» и слитная запись «366» -> 36.6.
+
+    Слитная запись без разделителя — это то, что реально приходит с цифровой
+    клавиатуры, где запятой нет (баг с живой проверки 01.12): три цифры читаем
+    как «xx,x» («366» -> 36.6, «385» -> 38.5), две — как целое («38» -> 38.0).
+    Четыре цифры и больше не угадываем и не принимаем («3665» — это и 36,65,
+    и 366,5): None. Ошибка и всё, что вне 30–45, — тоже None.
+    """
     if text is None:
         return None
-    cleaned = text.strip().replace(",", ".")
+    cleaned = str(text).strip().replace(",", ".")
+    if not cleaned:
+        return None
+    # только цифры и ОДИН разделитель: float() иначе съест «1e5» и «3_6»
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+", cleaned):
+        return None
+    if "." not in cleaned and len(cleaned) == 3:
+        cleaned = cleaned[:2] + "." + cleaned[2:]
     try:
         value = float(cleaned)
     except ValueError:
@@ -17,6 +31,56 @@ def parse_temperature(text):
     if not 30.0 <= value <= 45.0:
         return None
     return value
+
+
+def normalize_temperature_input(text):
+    """Живая нормализация поля температуры: точка -> запятая, цифры и ОДНА запятая.
+
+    «36.6» -> «36,6» (длина не меняется, курсор стоит на месте). Мусор выкидываем,
+    второй и следующие разделители — тоже. Пусто -> пусто.
+    """
+    if not text:
+        return ""
+    out = []
+    separator_seen = False
+    for char in str(text):
+        if char in "0123456789":
+            out.append(char)
+        elif char in ".," and not separator_seen:
+            separator_seen = True
+            out.append(",")
+    return "".join(out)
+
+
+def normalize_time_input(text):
+    """Живая нормализация поля времени: «1445» -> «14:45», «930» -> «9:30», «19.00» -> «19:00».
+
+    Правило то же, что у parse_time_hhmm, с одной поправкой: три цифры превращаем
+    в «Ч:ММ» только когда двухзначный час невозможен (первые две цифры > 23) —
+    иначе человек, набирая «1445», увидел бы посреди набора «1:44» и не смог
+    дописать. Четыре цифры превращаются сразу: граница уже однозначна.
+    Уже разделённое время («9:5», «14:4») не трогаем — человек сам поставил границу,
+    только приводим разделитель к двоеточию.
+    """
+    if not text:
+        return ""
+    raw = str(text).strip()
+    if not raw:
+        return ""
+    for separator in (":", ".", ","):
+        if separator in raw:
+            hours_part, _sep, minutes_part = raw.partition(separator)
+            hours = "".join(ch for ch in hours_part if ch in "0123456789")
+            minutes = "".join(ch for ch in minutes_part if ch in "0123456789")
+            if not hours and not minutes:
+                return ""
+            return hours + ":" + minutes
+    digits = "".join(ch for ch in raw if ch in "0123456789")
+    if len(digits) == 4 and parse_time_hhmm(digits) is not None:
+        return "{}:{}".format(int(digits[:2]), digits[2:])
+    if len(digits) == 3 and int(digits[:2]) > 23 and parse_time_hhmm(digits) is not None:
+        return "{}:{}".format(int(digits[:1]), digits[1:])
+    return digits
 
 
 def format_temperature(value):
