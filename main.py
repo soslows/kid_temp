@@ -15,9 +15,12 @@
 import asyncio
 import json
 import os
+import tempfile
 from datetime import datetime, timedelta
 
 import flet as ft
+
+from storage import DB_FILENAME, MIGRATION_FLAG, Storage
 
 from logic import (
     BEHAVIOR,
@@ -334,16 +337,84 @@ def main(page: ft.Page):
         page.run_task(coro_func, *args)
 
     # ---------------- хранилище ----------------
+    #
+    # Записи живут в SQLite (storage.py): файл kidtemp.db в каталоге документов
+    # приложения — он переживает обновление APK (adb install -r).
+    # Старый JSON в SharedPreferences (ключ kidtemp_entries) один раз переносится
+    # в базу при первом запуске новой версии и НЕ удаляется — остаётся страховкой.
+    # Если SQLite недоступен (например, в веб-предпросмотре), приложение продолжает
+    # работать на прежнем JSON-хранилище, а не падает на старте.
+    storage_state = {"db": None, "failed": False, "lock": None}
+
+    def storage_lock():
+        """Блокировка на первое открытие базы: два одновременных вызова не создадут два соединения."""
+        if storage_state["lock"] is None:
+            storage_state["lock"] = asyncio.Lock()
+        return storage_state["lock"]
+
+    async def storage_path():
+        """Путь к файлу базы. Каталог документов приложения; в вебе — временный."""
+        try:
+            paths = ft.StoragePaths()
+            page.services.append(paths)
+            directory = await paths.get_application_documents_directory()
+        except Exception:
+            directory = os.environ.get("FLET_APP_STORAGE_DATA") or tempfile.gettempdir()
+        os.makedirs(directory, exist_ok=True)
+        return os.path.join(directory, DB_FILENAME)
+
+    async def migrate_legacy_json(db):
+        """Один раз переносит записи из старого ключа prefs в базу (флаг sqlite_migrated)."""
+        if await prefs.get(MIGRATION_FLAG) == "1":
+            return
+        raw = await prefs.get(STORAGE_KEY)
+        if raw is None:
+            # Переносить нечего. Флаг не ставим: если ключ когда-нибудь появится
+            # (данные со старой версии), перенос всё равно сработает.
+            return
+        await asyncio.to_thread(db.import_json, raw)
+        await prefs.set(MIGRATION_FLAG, "1")
+        # старый ключ остаётся на месте — страховка, как требует наряд
+
+    async def get_storage():
+        """Открывает базу один раз за запуск. None — значит, работаем на JSON-фолбэке."""
+        if storage_state["db"] is not None or storage_state["failed"]:
+            return storage_state["db"]
+        async with storage_lock():
+            if storage_state["db"] is not None or storage_state["failed"]:
+                return storage_state["db"]
+            try:
+                db = await asyncio.to_thread(Storage.open, await storage_path())
+                await migrate_legacy_json(db)
+            except Exception:
+                storage_state["failed"] = True
+                return None
+            storage_state["db"] = db
+            return db
 
     async def load_records():
+        db = await get_storage()
+        if db is not None:
+            records = await asyncio.to_thread(db.load_all)
+            if not records and DEMO:
+                return demo_records()
+            return records
+        # фолбэк: прежнее JSON-хранилище
         raw = await prefs.get(STORAGE_KEY)
         if raw:
-            return json.loads(raw)
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return []
         if DEMO:
             return demo_records()
         return []
 
     async def save_records(records):
+        db = await get_storage()
+        if db is not None:
+            await asyncio.to_thread(db.save_all, records)
+            return
         await prefs.set(STORAGE_KEY, json.dumps(records, ensure_ascii=False))
 
     # ---------------- блоки экрана ----------------
