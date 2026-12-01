@@ -23,6 +23,7 @@ check("«abc» -> None", parse_temperature("abc") is None)
 check("пусто -> None", parse_temperature("") is None)
 check("29,9 слишком низко -> None", parse_temperature("29,9") is None)
 check("45,1 слишком высоко -> None", parse_temperature("45,1") is None)
+check("«3,66» -> None (такого не бывает, поле такое и не даст набрать)", parse_temperature("3,66") is None)
 
 # --- слитная запись без разделителя: так приходит текст с цифровой клавиатуры ---
 check("«366» -> 36.6 (три цифры читаем как xx,x)", parse_temperature("366") == 36.6)
@@ -35,11 +36,16 @@ check("«36,» -> 36.0 (разделитель без дробной части)
 # --- живая нормализация поля температуры: точка -> запятая, один разделитель ---
 from logic import normalize_temperature_input, normalize_time_input
 check("ввод «36.6» -> в поле «36,6»", normalize_temperature_input("36.6") == "36,6")
-check("ввод «366» не трогаем (пусть решает parse)", normalize_temperature_input("366") == "366")
+# слитная запись с цифровой клавиатуры чинится прямо в поле, не на сохранении
+check("ввод «366» -> в поле сразу «36,6»", normalize_temperature_input("366") == "36,6")
+check("после «36,6» дописали «5» -> «36,65»", normalize_temperature_input("3665") == "36,65")
+check("ввод «38» -> «38» (две цифры не трогаем)", normalize_temperature_input("38") == "38")
+check("«3,66» не набрать: запятая раньше второй цифры отбрасывается", normalize_temperature_input("3,66") == "36,6")
+check("запятая после двух цифр остаётся", normalize_temperature_input("36,6") == "36,6")
 check("лишняя точка в конце не мешает", normalize_temperature_input("36,6.") == "36,6")
 check("второй разделитель отбрасываем, цифры остаются", normalize_temperature_input("36.6.6") == "36,66")
 check("пусто -> пусто", normalize_temperature_input("") == "")
-check("мусор выкидываем", normalize_temperature_input("3a6!6") == "366")
+check("мусор выкидываем", normalize_temperature_input("3a6!6") == "36,6")
 
 # --- format_temperature ---
 check("38.5 -> «38,5»", format_temperature(38.5) == "38,5")
