@@ -46,8 +46,13 @@ from logic import (
 # Ключ, под которым записи лежат в локальном хранилище (SharedPreferences).
 STORAGE_KEY = "kidtemp_entries"
 
-# Флаг «первый запуск пройден»: онбординг с дисклеймером показываем ровно один раз.
-ONBOARD_KEY = "kidtemp_onboarded"
+# Флаг «дисклеймер принят» (он же «первый запуск пройден»): экран с дисклеймером
+# показываем ровно один раз — требование RuStore к приложениям о здоровье.
+DISCLAIMER_KEY = "disclaimer_accepted"
+
+# Старое имя того же флага (0.3.x): читаем его тоже, чтобы после обновления приложения
+# онбординг не показывался заново тем, кто его уже прошёл.
+ONBOARD_KEY_LEGACY = "kidtemp_onboarded"
 
 # Онбординг — три шага-свайпа (макет mockup/onboarding-v2.html, утверждён 26.11.2026).
 ONBOARD_LAST = 2
@@ -62,15 +67,17 @@ ONBOARD_LAST = 2
 #     контакту, респираторный дистресс, цианоз, геморрагическая сыпь;
 #   - NICE NG143 (2019, обн. 2021), «traffic light»: red — возраст <3 мес и ≥38 °C,
 #     не просыпается/не бодрствует, сыпь, не бледнеющая при нажатии, кряхтящее
-#     дыхание, ЧД > 60, судороги.
+#     дыхание, ЧД > 60, судороги, бледная/мраморная («pale/mottled/ashen») кожа.
+# Строки — по одной на пункт, без «что делать»: только «когда идти к врачу».
 # Специально НЕ включаем «39 °C не сбивается жаропонижающим»: NICE прямо запрещает
 # судить о тяжести по тому, снизилась ли температура через 1–2 часа после препарата.
 RED_FLAGS = [
-    "до 3 месяцев и 38 °C",
+    "ребёнку меньше 3 месяцев и температура 38 °C и выше",
     "судороги",
     "сыпь, которая не бледнеет при нажатии",
     "не пьёт, вялый, трудно разбудить",
-    "тяжело дышит",
+    "тяжёлое или кряхтящее дыхание",
+    "бледная или мраморная кожа, резкое ухудшение",
 ]
 
 # Не «скорая», но к врачу: клин. рекомендации Минздрава «ОРВИ» — повторный осмотр при
@@ -1070,7 +1077,8 @@ def main(page: ft.Page):
             [
                 ft.Text("Это дневник, а не врач", size=15, weight=ft.FontWeight.W_600, color=TEXT),
                 ft.Text(
-                    "Приложение не ставит диагноз и не заменяет консультацию врача. "
+                    "Приложение не является медицинским изделием, не ставит диагноз "
+                    "и не заменяет консультацию врача. "
                     "Оно не назначает лечение и не считает дозы — дозу смотрите "
                     "в инструкции к препарату или у врача.",
                     size=14,
@@ -1082,10 +1090,6 @@ def main(page: ft.Page):
                     size=14,
                     color=TEXT2,
                 ),
-                ft.Text("Срочно к врачу или в скорую, если:", size=14, weight=ft.FontWeight.W_600, color=ERROR),
-                bullet_list(RED_FLAGS),
-                ft.Text("К врачу, если:", size=14, weight=ft.FontWeight.W_600, color=WARN),
-                bullet_list(DOCTOR_FLAGS),
                 ft.Text(
                     "Записи хранятся только на этом устройстве и никуда не отправляются. "
                     "Копию можно сохранить в файл (CSV) и показать врачу. "
@@ -1098,12 +1102,48 @@ def main(page: ft.Page):
             tight=True,
         )
 
+    def flags_block():
+        """Списки «когда не ждать»: срочно к врачу и плановый визит.
+
+        Формулировки — по справке health-claims-sourcing/references/fever-children.md
+        (NICE NG143, Минздрав «ОРВИ», Союз педиатров России), сверено 26.11.2026.
+        Только «когда идти к врачу»: ни диагнозов, ни доз, ни «что делать».
+        """
+        return ft.Column(
+            [
+                ft.Text("Срочно к врачу или в скорую, если:", size=14, weight=ft.FontWeight.W_600, color=ERROR),
+                bullet_list(RED_FLAGS),
+                ft.Text("К врачу, если:", size=14, weight=ft.FontWeight.W_600, color=WARN),
+                bullet_list(DOCTOR_FLAGS),
+            ],
+            spacing=8,
+            tight=True,
+        )
+
+    def flags_dialog():
+        """Окно «Срочно к врачу» — своя строка в настройках, не на первом экране."""
+        return ft.AlertDialog(
+            title=ft.Text("Срочно к врачу"),
+            content=ft.Container(flags_block(), width=300),
+            actions=[ft.TextButton("Закрыть", on_click=close_dlg)],
+            # на маленьком экране список не влезает целиком — пусть прокручивается
+            scrollable=True,
+        )
+
+    def open_flags(e):
+        """Из настроек: закрываем их и показываем «Срочно к врачу»."""
+        page.pop_dialog()
+        page.show_dialog(flags_dialog())
+
     def health_dialog():
         """Окно «Важно: о здоровье» — открывается из шестерёнки в любой момент."""
         return ft.AlertDialog(
             title=ft.Text("Важно: о здоровье"),
             content=ft.Container(disclaimer_block(), width=300),
             actions=[ft.TextButton("Закрыть", on_click=close_dlg)],
+            # список красных флагов длиной в экран: пусть прокручивается,
+            # а не упирается в границы диалога на маленьком телефоне
+            scrollable=True,
         )
 
     def open_health(e):
@@ -1145,6 +1185,13 @@ def main(page: ft.Page):
                         text_backup,
                         ft.Divider(height=1, color=DIVIDER),
                         ft.Button(
+                            "Срочно к врачу",
+                            on_click=open_flags,
+                            style=ft.ButtonStyle(
+                                shape=ft.RoundedRectangleBorder(radius=14), bgcolor=CARD, color=TEXT
+                            ),
+                        ),
+                        ft.Button(
                             "Важно: о здоровье",
                             on_click=open_health,
                             style=ft.ButtonStyle(
@@ -1184,7 +1231,7 @@ def main(page: ft.Page):
             if delay:
                 await asyncio.sleep(delay)
             try:
-                await prefs.set(ONBOARD_KEY, "1")
+                await prefs.set(DISCLAIMER_KEY, "1")
             except Exception:
                 pass
 
@@ -1198,7 +1245,9 @@ def main(page: ft.Page):
         if DEMO:
             return
         try:
-            done = await prefs.get(ONBOARD_KEY)
+            done = await prefs.get(DISCLAIMER_KEY)
+            if not done:  # обновление с 0.3.x: флаг лежал под старым именем
+                done = await prefs.get(ONBOARD_KEY_LEGACY)
         except Exception:
             done = "1"  # хранилище не ответило — не блокируем работу приложения
         if not done:
@@ -1277,7 +1326,8 @@ def main(page: ft.Page):
                     onboard_art([GRAD_LAV, "#F0EAF9"], ft.Icons.DEVICE_THERMOSTAT_OUTLINED),
                     "Дневник температуры",
                     "Температура, симптомы и лекарства — за пару секунд. "
-                    "Подскажет, когда можно следующую дозу.",
+                    "Покажет, когда подойдёт время следующей дозы, — по интервалу "
+                    "из инструкции к препарату.",
                 ),
                 onboard_step(
                     onboard_art([GRAD_GREEN, "#EAF3EA"], ft.Icons.SMARTPHONE, ft.Icons.LOCK_OUTLINE, OK),
@@ -1288,7 +1338,7 @@ def main(page: ft.Page):
                 onboard_step(
                     onboard_art([GRAD_PINK, "#FAECEF"], ft.Icons.MENU_BOOK_OUTLINED, ft.Icons.ERROR_OUTLINE, ERROR),
                     "Это дневник, а не врач",
-                    "Не ставит диагноз и не считает дозы.",
+                    "Не ставит диагноз и не заменяет педиатра.",
                     flags=True,
                 ),
             ],
