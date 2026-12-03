@@ -15,7 +15,7 @@ product = "Дневник температуры"
 company = "soslows"
 copyright = "Copyright (c) 2026 soslows"
 # version_code для Android: каждая новая сборка в магазин должна быть больше
-build_number = 18
+build_number = 19
 
 [tool.flet.app]
 # Не тащим в APK рабочий мусор репозитория (логи прогонов, старый интерфейс,

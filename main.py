@@ -297,7 +297,7 @@ def main(page: ft.Page):
         label="Температура, °C",
         hint_text="36,6",
         keyboard_type=ft.KeyboardType.NUMBER,
-        input_filter=ft.InputFilter(regex_string=r"[0-9.,]", allow=True),
+        input_filter=ft.InputFilter(regex_string=r"^[0-9.,]*$", allow=True),
         expand=True,
         on_change=on_temp_change,
         **field_style(),
@@ -306,7 +306,7 @@ def main(page: ft.Page):
         label="Время",
         hint_text="14:45 или 1445",
         keyboard_type=ft.KeyboardType.NUMBER,
-        input_filter=ft.InputFilter(regex_string=r"[0-9:., ]", allow=True),
+        input_filter=ft.InputFilter(regex_string=r"^[0-9:., ]*$", allow=True),
         width=170,
         on_change=on_time_change,
         **field_style(),
@@ -347,7 +347,7 @@ def main(page: ft.Page):
     field_edit_temp = ft.TextField(
         label="Температура, °C",
         keyboard_type=ft.KeyboardType.NUMBER,
-        input_filter=ft.InputFilter(regex_string=r"[0-9.,]", allow=True),
+        input_filter=ft.InputFilter(regex_string=r"^[0-9.,]*$", allow=True),
         on_change=on_edit_temp_change,
         **field_style(),
     )
@@ -355,7 +355,7 @@ def main(page: ft.Page):
         label="Время, например 19:00",
         hint_text="пусто = оставить как было",
         keyboard_type=ft.KeyboardType.NUMBER,
-        input_filter=ft.InputFilter(regex_string=r"[0-9:., ]", allow=True),
+        input_filter=ft.InputFilter(regex_string=r"^[0-9:., ]*$", allow=True),
         on_change=on_edit_time_change,
         **field_style(),
     )
