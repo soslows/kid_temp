@@ -202,13 +202,19 @@ async def smoke(page):
         assert temp_field.value == "36,6", "поле не превратило «366» в «36,6»: %r" % temp_field.value
         temp_field.value = "3665"
         temp_field.on_change(None)
-        assert temp_field.value == "36,65", "поле не превратило «3665» в «36,65»: %r" % temp_field.value
+        assert temp_field.value == "36,6", (
+            "4-я цифра температуры не должна попадать в поле (правило 0.3.4): %r"
+            % temp_field.value
+        )
         print("SMOKE_TEMP_DIGITS_OK", flush=True)
         time_field = next((x for x in fields if getattr(x, "label", "") == "Время"), None)
         assert time_field is not None, "поле времени не найдено"
         time_field.value = "1445"
         time_field.on_change(None)
         assert time_field.value == "14:45", "поле не собрало «14:45» из «1445»: %r" % time_field.value
+        time_field.value = "930"
+        time_field.on_change(None)
+        assert time_field.value == "09:30", "час не стал двузначным: %r" % time_field.value
         print("SMOKE_TIME_NORMALIZE_OK", flush=True)
     except Exception as ex:  # smoke не должен ломать приёмку
         print("SMOKE_FAIL %s: %s" % (type(ex).__name__, ex), flush=True)
