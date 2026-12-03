@@ -6,8 +6,9 @@
 # SQLite даёт атомарную запись и индекс по дате.
 #
 # Наружу — те же list[dict], что были: {"dt": "2026-11-20 06:36", "t": 38.5,
-# "med": None, "note": "..."}. Ключ t (температура) сохранён специально, чтобы
-# logic.py и test_logic.py не переписывать.
+# "med": None, "med_name": None, "note": "..."}. Ключ t (температура) сохранён
+# специально, чтобы logic.py и test_logic.py не переписывать. med_name — текст
+# из поля «Другое» (вариант A, 0.3.5).
 #
 # Модуль ничего не знает про Flet: путь к файлу передаёт main.py. Поэтому
 # test_storage.py гоняется обычным python на временном файле, без эмулятора.
@@ -27,8 +28,9 @@ DB_FILENAME = "kidtemp.db"
 # Флаг в SharedPreferences: «старые записи из JSON уже перенесены в базу».
 MIGRATION_FLAG = "sqlite_migrated"
 
-# Версия схемы (PRAGMA user_version). 1 — таблица entries + индекс по dt.
-SCHEMA_VERSION = 1
+# Версия схемы (PRAGMA user_version). 1 — entries + индекс по dt и колонка med;
+# 2 — добавлена колонка med_name (текст «Другого»).
+SCHEMA_VERSION = 2
 
 _DT_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
 
@@ -37,14 +39,23 @@ CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     dt TEXT NOT NULL,            -- 'YYYY-MM-DD HH:MM' (как раньше в JSON)
     temp REAL NOT NULL,
-    med TEXT,                    -- 'нурофен' | 'парацетамол' | NULL (задел под чипы)
+    med TEXT,                    -- 'парацетамол' | 'нурофен' | 'другое' | 'нет' | NULL
+    med_name TEXT,               -- название из поля «Другое» (для med = 'другое')
     note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_entries_dt ON entries(dt);
 """
 
-_SELECT_ALL = "SELECT dt, temp, med, note FROM entries ORDER BY dt DESC, id DESC"
+_SELECT_ALL = "SELECT dt, temp, med, med_name, note FROM entries ORDER BY dt DESC, id DESC"
+
+
+def _has_column(conn, table, column):
+    """Есть ли колонка: ALTER TABLE ... ADD COLUMN нельзя выполнить повторно."""
+    return any(
+        row["name"] == column
+        for row in conn.execute("PRAGMA table_info({})".format(table))
+    )
 
 
 def _now_text():
@@ -77,10 +88,14 @@ def normalize_record(record):
     if med is not None:
         med = str(med).strip() or None
 
+    med_name = record.get("med_name")
+    if med_name is not None:
+        med_name = str(med_name).strip() or None
+
     note = record.get("note")
     note = "" if note is None else str(note)
 
-    return {"dt": dt, "t": temp, "med": med, "note": note}
+    return {"dt": dt, "t": temp, "med": med, "med_name": med_name, "note": note}
 
 
 class Storage:
@@ -114,6 +129,10 @@ class Storage:
             conn.executescript(_SCHEMA)
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version < SCHEMA_VERSION:
+                # v1 -> v2: колонка под текст «Другого». Проверка колонки делает
+                # миграцию безопасной и для новой базы, где CREATE уже всё создал.
+                if not _has_column(conn, "entries", "med_name"):
+                    conn.execute("ALTER TABLE entries ADD COLUMN med_name TEXT")
                 conn.execute("PRAGMA user_version = {}".format(SCHEMA_VERSION))
             conn.commit()
         except Exception:
@@ -136,7 +155,13 @@ class Storage:
         with self._lock:
             rows = self._conn.execute(_SELECT_ALL).fetchall()
         return [
-            {"dt": row["dt"], "t": row["temp"], "med": row["med"], "note": row["note"]}
+            {
+                "dt": row["dt"],
+                "t": row["temp"],
+                "med": row["med"],
+                "med_name": row["med_name"],
+                "note": row["note"],
+            }
             for row in rows
         ]
 
@@ -153,8 +178,10 @@ class Storage:
             return None
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO entries (dt, temp, med, note, created_at) VALUES (?, ?, ?, ?, ?)",
-                (clean["dt"], clean["t"], clean["med"], clean["note"], _now_text()),
+                "INSERT INTO entries (dt, temp, med, med_name, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (clean["dt"], clean["t"], clean["med"], clean["med_name"],
+                 clean["note"], _now_text()),
             )
         return clean
 
@@ -169,9 +196,10 @@ class Storage:
             return False
         with self._lock, self._conn:
             cursor = self._conn.execute(
-                "UPDATE entries SET dt = ?, temp = ?, med = ?, note = ? "
+                "UPDATE entries SET dt = ?, temp = ?, med = ?, med_name = ?, note = ? "
                 "WHERE id = (SELECT id FROM entries WHERE dt = ? AND temp = ? ORDER BY id LIMIT 1)",
-                (clean["dt"], clean["t"], clean["med"], clean["note"], old_dt, float(old_temp)),
+                (clean["dt"], clean["t"], clean["med"], clean["med_name"],
+                 clean["note"], old_dt, float(old_temp)),
             )
             return cursor.rowcount > 0
 
@@ -211,10 +239,12 @@ class Storage:
         with self._lock, self._conn:
             old = {}
             for row in self._conn.execute(
-                "SELECT dt, temp, med, note, created_at FROM entries ORDER BY id"
+                "SELECT dt, temp, med, med_name, note, created_at FROM entries ORDER BY id"
             ):
                 key = (row["dt"], float(row["temp"]), row["note"])
-                old.setdefault(key, []).append((row["created_at"], row["med"]))
+                old.setdefault(key, []).append(
+                    (row["created_at"], row["med"], row["med_name"])
+                )
 
             self._conn.execute("DELETE FROM entries")
             now = _now_text()
@@ -222,13 +252,20 @@ class Storage:
             for record in reversed(prepared):
                 key = (record["dt"], record["t"], record["note"])
                 remembered = old.get(key)
-                created_at, med = remembered.pop(0) if remembered else (now, None)
+                if remembered:
+                    created_at, med, med_name = remembered.pop(0)
+                else:
+                    created_at, med, med_name = now, None, None
                 if record["med"] is None:
                     record["med"] = med   # препарат, записанный раньше, не теряем
-                rows.append((record["dt"], record["t"], record["med"], record["note"], created_at))
+                if record["med"] == "другое" and not record["med_name"]:
+                    record["med_name"] = med_name   # текст «Другого» тоже
+                rows.append((record["dt"], record["t"], record["med"],
+                             record["med_name"], record["note"], created_at))
 
             self._conn.executemany(
-                "INSERT INTO entries (dt, temp, med, note, created_at) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO entries (dt, temp, med, med_name, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 rows,
             )
         return len(rows)
@@ -273,12 +310,14 @@ class Storage:
 
             now = _now_text()
             rows = [
-                (clean["dt"], clean["t"], clean["med"], clean["note"], now)
+                (clean["dt"], clean["t"], clean["med"], clean["med_name"],
+                 clean["note"], now)
                 for clean in reversed(accepted)   # id растёт по времени добавления
             ]
 
             self._conn.executemany(
-                "INSERT INTO entries (dt, temp, med, note, created_at) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO entries (dt, temp, med, med_name, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 rows,
             )
         return len(rows)

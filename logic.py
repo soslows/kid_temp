@@ -212,15 +212,32 @@ def merge_records(existing, incoming):
     return result, added
 
 
+def fill_med_from_notes(records):
+    """Разово проставляет med у совсем старых записей, где поля ещё не было.
+
+    Записи до чипов хранят препарат только в тексте заметки. Заметку не
+    переписываем и явные значения (включая «нет» = None) не трогаем — только
+    отсутствующий ключ. Нужно при импорте старого JSON в новую схему.
+    """
+    for rec in records:
+        if "med" in rec:
+            continue
+        rec["med"] = detect_meds(rec.get("note", ""))
+    return records
+
+
 # --- Жаропонижающие: распознаём в заметках и считаем время с последнего приёма ---
 
 # Словарь: какое слово в заметке = какой препарат. Пишем маленькими буквами,
 # поиск делаем без учёта регистра. Синонимы добавляются легко — просто новая строка.
 FEVER_MEDS = {
     "парацетамол": "парацетамол",
-    "цефикон": "парацетамол",      # свечи, действующее то же
+    "цефикон": "парацетамол",      # старое написание в заметках
+    "цефекон": "парацетамол",      # свечи, действующее то же
     "эфералган": "парацетамол",
+    "эффералган": "парацетамол",   # как пишут на коробке, с двумя «ф»
     "панадол": "парацетамол",
+    "панадол бэби": "парацетамол",  # бренд; «панадол» ловит и так, строка для явности
     "нурофен": "нурофен",
     "ибупрофен": "нурофен",
 }
@@ -252,6 +269,9 @@ MIN_INTERVAL_HOURS = {
 }
 # Зазор между разными препаратами при чередовании: 4 ч (см. сверку выше).
 CROSS_INTERVAL_HOURS = 4.0
+# Сколько часов после нераспознанного «другого» показывать серое предупреждение:
+# проверить состав — да, дозы/советы — нет (решение 01.12).
+OTHER_MED_WARNING_HOURS = 4.0
 
 # Родительный падеж для фраз вида «2 ч после нурофена».
 MED_GENITIVE = {
@@ -276,13 +296,33 @@ def detect_meds(note_text):
     return None
 
 
+def record_med(rec):
+    """Каким препаратом считать запись для отсчёта интервалов.
+
+    Приоритет у явного выбора в форме (поле med):
+      - «нурофен» / «парацетамол» — как выбрано, даже если в заметке другое
+        (решение владелицы 01.12: явный чип важнее текста);
+      - «другое» — узнаём название из med_name («панадол» -> парацетамол);
+        не узнали — None: интервал для незнакомого лекарства не выдумываем;
+      - пусто/None (записи до чипов) — как раньше, ищем препарат в заметке.
+    """
+    chip = rec.get("med")
+    if chip in MIN_INTERVAL_HOURS:
+        return chip
+    if chip == "другое":
+        return detect_meds(rec.get("med_name"))
+    if chip:
+        return None
+    return detect_meds(rec.get("note", ""))
+
+
 def find_last_med(records):
-    """Ищет последнюю запись, в заметке которой упоминается жаропонижающее.
+    """Ищет последнюю запись с жаропонижающим (по чипу или по тексту заметки).
 
     Возвращает словарь {med, dt} или None, если ничего не найдено.
     """
     for rec in sort_records(records):
-        med = detect_meds(rec.get("note", ""))
+        med = record_med(rec)
         if med:
             return {"med": med, "dt": rec["dt"]}
     return None
@@ -358,21 +398,68 @@ def parse_time_hhmm(text):
     return "{:02d}:{:02d}".format(hours, minutes)
 
 
-def record_datetime(time_text, now):
+DAY_TODAY = "today"
+DAY_YESTERDAY = "yesterday"
+
+
+def record_datetime(time_text, now, day=None):
     """Полная дата-время НОВОЙ записи: время с клавиатуры или «сейчас».
 
-    time_text — «ЧЧ:ММ» или пусто/None (= сейчас). Дата всегда сегодня.
-    Время из будущего — ошибка (None): измерение не может быть вперёд.
+    time_text — «ЧЧ:ММ» или пусто/None (= сейчас).
+    day — явный выбор чипа: "today" / "yesterday"; None — авто-режим.
+    Авто (решение владелицы 01.12): время, которое сегодня ещё не наступало,
+    записываем вчера — «23:40» в 09:00 это вчерашнее измерение, а не ошибка.
+    Явный чип не «исправляем»: выбрала «Сегодня» — остаётся сегодня, поэтому
+    проверки «время из будущего» здесь больше нет (её заменило автопереключение).
+    Пустое время при «Вчера» — вчера в это же время. Непонятный формат -> None.
     """
     if not time_text:
-        return now.strftime("%Y-%m-%d %H:%M")
+        moment = now - timedelta(days=1) if day == DAY_YESTERDAY else now
+        return moment.strftime("%Y-%m-%d %H:%M")
     hhmm = parse_time_hhmm(time_text)
     if hhmm is None:
         return None
-    result = datetime.strptime(now.strftime("%Y-%m-%d") + " " + hhmm, "%Y-%m-%d %H:%M")
-    if result > now:
-        return None
+    parsed = datetime.strptime(hhmm, "%H:%M")
+    day_date = now.date()
+    if day == DAY_YESTERDAY:
+        day_date -= timedelta(days=1)
+    elif day is None:
+        candidate = datetime.combine(day_date, parsed.time())
+        if candidate > now:
+            day_date -= timedelta(days=1)
+    result = datetime.combine(day_date, parsed.time())
     return result.strftime("%Y-%m-%d %H:%M")
+
+
+def auto_day_for_time(time_text, now):
+    """Чип «Сегодня/Вчера» в авто-режиме: время сегодня ещё не наступало -> «Вчера».
+
+    Возвращает "today"/"yesterday" или None, пока время не разбирается.
+    """
+    hhmm = parse_time_hhmm(time_text)
+    if hhmm is None:
+        return None
+    parsed = datetime.strptime(hhmm, "%H:%M")
+    if datetime.combine(now.date(), parsed.time()) > now:
+        return DAY_YESTERDAY
+    return DAY_TODAY
+
+
+def day_hint(time_text, day, now):
+    """Серая подсказка под полем времени: «запишется: вчера, 23:40» или None.
+
+    Показываем, когда запись уйдёт во вчера: и в авто-режиме (чип сам встал),
+    и когда «Вчера» выбрано руками — чтобы дата не была сюрпризом.
+    """
+    if day != DAY_YESTERDAY:
+        return None
+    if time_text:
+        hhmm = parse_time_hhmm(time_text)
+        if hhmm is None:
+            return None
+    else:
+        hhmm = now.strftime("%H:%M")
+    return "запишется: вчера, " + hhmm
 
 
 def replace_time(dt_text, time_text, now):
@@ -408,7 +495,7 @@ def med_status_lines(records, now):
     # последний приём каждого препарата
     last_by_med = {}
     for rec in sort_records(records):
-        med = detect_meds(rec.get("note", ""))
+        med = record_med(rec)
         if med and med not in last_by_med:
             last_by_med[med] = rec["dt"]
     if not last_by_med:
@@ -466,6 +553,57 @@ def _line_not_given(med, last_by_med, now):
 def med_status_text(records, now):
     """Готовый текст над историей: строки через перенос. Пусто — если лекарств нет."""
     return "\n".join(med_status_lines(records, now))
+
+
+def classify_other_med(name_text):
+    """Название из поля «Другое» -> препарат для отсчёта: «панадол» -> парацетамол.
+
+    Не распознали — None: интервал для незнакомого лекарства не выдумываем.
+    """
+    return detect_meds(name_text)
+
+
+def other_med_hint(name_text):
+    """Серая подсказка под полем «Другое»: «понял как парацетамол — интервал посчитаю»."""
+    med = classify_other_med(name_text)
+    if med is None:
+        return None
+    return "понял как {} — интервал посчитаю".format(med)
+
+
+def other_med_warning(records, now):
+    """Серая строка-предупреждение, если недавно было нераспознанное «другое».
+
+    Возвращает «в 15:20 было другое лекарство (нальдим) — проверьте состав,
+    прежде чем давать это» или None. Окно — OTHER_MED_WARNING_HOURS.
+    Если название распознано как парацетамол/нурофен, предупреждения нет:
+    карточки этого препарата и так учитывают приём (record_med).
+    Доз и советов не даём — только факт и просьбу проверить состав.
+    """
+    last_other = None
+    for rec in sort_records(records):
+        if rec.get("med") == "другое":
+            last_other = rec
+            break
+    if last_other is None:
+        return None
+    if classify_other_med(last_other.get("med_name")) is not None:
+        return None
+    then = datetime.strptime(last_other["dt"], "%Y-%m-%d %H:%M")
+    if then > now or now - then > timedelta(hours=OTHER_MED_WARNING_HOURS):
+        return None
+    name = (last_other.get("med_name") or "").strip() or "без названия"
+    return "в {} было другое лекарство ({}) — проверьте состав, прежде чем давать это".format(
+        last_other["dt"][11:16], name)
+
+
+def med_label(rec):
+    """Название препарата для строки истории: «нурофен» / «другое: нальдим» / None."""
+    chip = rec.get("med")
+    if chip == "другое":
+        name = (rec.get("med_name") or "").strip()
+        return "другое: " + name if name else "другое"
+    return record_med(rec)
 
 
 # --- Дашборд v4 (макет mockup/main-screen-v4.html): шапка, герой, карточки, плиточки, график ---
@@ -580,24 +718,23 @@ def note_join(free_text, symptoms):
 
 
 def med_cards(records, now):
-    """Карточки лекарств для главной: по одной на препарат (как в макете v4).
+    """Карточки лекарств для главной — всегда обе, даже до первого приёма.
 
-    Поля: name, given_at («19:40» или None, если ещё не давали), elapsed («2 ч 20 мин»),
-    status («уже можно» / «нельзя ещё 3 ч 54 мин», при перекрёстном интервале —
-    с названием препарата), ok (можно ли давать прямо сейчас), allowed_at («21:40»).
-    Интервалы — те же, что в med_status_lines.
+    Поля: name, given_at («19:40» или None, если ещё не давали), elapsed
+    («2 ч 20 мин» или None), status («уже можно» / «нельзя ещё 3 ч 54 мин»;
+    для препарата без приёмов — «можно сейчас» / «можно с 21:40»), ok
+    (можно ли давать прямо сейчас), allowed_at («21:40»).
+    Интервалы — те же, что в med_status_lines. Каким препаратом считать запись,
+    решает record_med: явный чип важнее текста заметки.
     """
-    if not records:
-        return []
     last_by_med = {}
     for rec in sort_records(records):
-        med = detect_meds(rec.get("note", ""))
+        med = record_med(rec)
         if med and med not in last_by_med:
             last_by_med[med] = rec["dt"]
-    if not last_by_med:
-        return []
 
     cards = []
+    # препараты, которые уже давали: самый свежий приём сверху
     for med, dt_text in sorted(last_by_med.items(), key=lambda item: item[1], reverse=True):
         then = datetime.strptime(dt_text, "%Y-%m-%d %H:%M")
         allowed = then + timedelta(hours=MIN_INTERVAL_HOURS[med])
@@ -626,18 +763,25 @@ def med_cards(records, now):
             "ok": ok,
             "allowed_at": allowed.strftime("%H:%M"),
         })
-    # препараты, которых ещё не давали: подсказка, когда можно начать
+    # препараты, которых ещё не давали: карточка всё равно видна (решение 01.12)
     for med in MIN_INTERVAL_HOURS:
         if med in last_by_med:
             continue
-        other_med, other_dt = max(last_by_med.items(), key=lambda item: item[1])
-        allowed = datetime.strptime(other_dt, "%Y-%m-%d %H:%M") + timedelta(hours=CROSS_INTERVAL_HOURS)
-        ok = now >= allowed
+        if last_by_med:
+            other_med, other_dt = max(last_by_med.items(), key=lambda item: item[1])
+            allowed = datetime.strptime(other_dt, "%Y-%m-%d %H:%M") + timedelta(hours=CROSS_INTERVAL_HOURS)
+            ok = now >= allowed
+            status = "можно сейчас" if ok else "можно с {}".format(allowed.strftime("%H:%M"))
+        else:
+            # ни одного приёма ещё не было — можно любой
+            allowed = now
+            ok = True
+            status = "можно сейчас"
         cards.append({
             "name": med,
             "given_at": None,
             "elapsed": None,
-            "status": "можно с {}".format(allowed.strftime("%H:%M")) if not ok else "уже можно",
+            "status": status,
             "ok": ok,
             "allowed_at": allowed.strftime("%H:%M"),
         })
@@ -665,8 +809,10 @@ def history_rows(records, limit=None, now=None):
 
     Каждая строка: dt, time («21:40»), when (время с датой для не-сегодняшних:
     «24.11 13:00»), day («Сегодня»/«Вчера»/«24 ноября» — для группировки),
-    t, note (текст без слов-плиточек), symptoms, med (препарат из заметки или None),
-    delta_text («−0,4 с 17:30», из другого дня — «−0,4 с 24.11 13:00», иначе None).
+    t, note (текст без слов-плиточек), symptoms, med (препарат из чипа/заметки
+    или None), med_label (как показать: «нурофен», «другое: нальдим»), med_chip
+    и med_name (сырые значения для формы правки), delta_text («−0,4 с 17:30»,
+    из другого дня — «−0,4 с 24.11 13:00», иначе None).
     """
     if now is None:
         now = datetime.now()
@@ -694,7 +840,10 @@ def history_rows(records, limit=None, now=None):
             "t": rec["t"],
             "note": note_free,
             "symptoms": symptoms,
-            "med": detect_meds(rec.get("note", "")),
+            "med": record_med(rec),
+            "med_label": med_label(rec),
+            "med_chip": rec.get("med"),
+            "med_name": rec.get("med_name"),
             "delta_text": delta_text,
         })
     if limit:

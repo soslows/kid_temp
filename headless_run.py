@@ -172,6 +172,12 @@ async def smoke(page):
         print("SMOKE_DIALOG_SCROLL_OK height=%s scroll=%r" % (box.height, scroll), flush=True)
         page.pop_dialog()
 
+        # --- 0.3.5: карточки лекарств видны сразу, ещё до первого измерения ---
+        home_texts = " ".join(_label(c) for c in _walk(page)).upper()
+        for probe in ("ЛЕКАРСТВА", "ПАРАЦЕТАМОЛ", "НУРОФЕН"):
+            assert probe in home_texts, "на главной нет карточки: " + probe
+        print("SMOKE_MED_CARDS_ALWAYS_OK", flush=True)
+
         # --- ввод с запятой: живая нормализация в самом поле (наряд t_f8508942) ---
         # Поля формы живут на вкладке «Дневник» (diary_blocks), на «Главной» их нет.
         diary = await _until(lambda: _find_clickable_text(page, "Дневник"), 5)
@@ -216,6 +222,40 @@ async def smoke(page):
         time_field.on_change(None)
         assert time_field.value == "09:30", "час не стал двузначным: %r" % time_field.value
         print("SMOKE_TIME_NORMALIZE_OK", flush=True)
+
+        # --- 0.3.5: чипы препарата и «Сегодня/Вчера» ---
+        diary = await _until(lambda: _find_clickable_text(page, "Дневник"), 5)
+        assert diary is not None, "вкладка «Дневник» не найдена"
+        diary.on_click(None)
+        await asyncio.sleep(0.5)
+
+        other_chip = await _until(lambda: _find_clickable_text(page, "Другое"), 5)
+        assert other_chip is not None, "чип «Другое» не найден"
+        other_chip.on_click(None)
+        name_field = await _until(
+            lambda: next((x for x in _walk(page)
+                          if type(x).__name__ == "TextField"
+                          and getattr(x, "label", "") == "Название лекарства"
+                          and getattr(x, "visible", False)), None), 5)
+        assert name_field is not None, "поле «Название лекарства» не появилось"
+        name_field.value = "панадол"
+        name_field.on_change(None)
+        await asyncio.sleep(0.3)
+        hint_texts = [getattr(x, "value", "") for x in _walk(page)
+                      if type(x).__name__ == "Text" and getattr(x, "visible", False)]
+        assert any("понял как парацетамол" in (v or "") for v in hint_texts), \
+            "нет подсказки распознавания: %r" % [v for v in hint_texts if v]
+        print("SMOKE_MED_OTHER_HINT_OK", flush=True)
+
+        yesterday = await _until(lambda: _find_clickable_text(page, "Вчера"), 5)
+        assert yesterday is not None, "чип «Вчера» не найден"
+        yesterday.on_click(None)
+        await asyncio.sleep(0.3)
+        visible_texts = [getattr(x, "value", "") for x in _walk(page)
+                         if type(x).__name__ == "Text" and getattr(x, "visible", False)]
+        assert any("запишется: вчера" in (v or "") for v in visible_texts), \
+            "нет подсказки «запишется: вчера»"
+        print("SMOKE_DAY_CHIP_OK", flush=True)
     except Exception as ex:  # smoke не должен ломать приёмку
         print("SMOKE_FAIL %s: %s" % (type(ex).__name__, ex), flush=True)
 

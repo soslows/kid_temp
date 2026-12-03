@@ -55,7 +55,10 @@ with db._lock:
     version = db._conn.execute("PRAGMA user_version").fetchone()[0]
 check("таблица entries есть", "entries" in tables)
 check("индекс idx_entries_dt есть", "idx_entries_dt" in indexes)
-check("PRAGMA user_version = 1", version == 1 == SCHEMA_VERSION)
+check("PRAGMA user_version = 2", version == 2 == SCHEMA_VERSION)
+with db._lock:
+    columns = {r["name"] for r in db._conn.execute("PRAGMA table_info(entries)")}
+check("колонка med_name есть", "med_name" in columns)
 check("пустая база отдаёт пустой список", db.load_all() == [] and db.count() == 0)
 
 # --- 2. Добавление и чтение ---
@@ -65,7 +68,7 @@ db.add({"dt": "2026-11-20 19:00", "t": 39.0, "note": "после нурофен�
 rows = db.load_all()
 check("три записи прочитались", len(rows) == 3 and db.count() == 3)
 check("порядок: свежие сверху", [r["dt"] for r in rows] == ["2026-11-20 19:00", "2026-11-20 14:10", "2026-11-20 06:36"])
-check("ключи записи — ровно dt/t/med/note", all(set(r) == {"dt", "t", "med", "note"} for r in rows))
+check("ключи записи — ровно dt/t/med/med_name/note", all(set(r) == {"dt", "t", "med", "med_name", "note"} for r in rows))
 check("t — число (для logic.py)", all(isinstance(r["t"], float) for r in rows))
 check("med пока пустой (None)", all(r["med"] is None for r in rows))
 check("заметка сохранилась", rows[2]["note"] == "утро")
@@ -120,6 +123,17 @@ db.save_all([{"dt": "2026-11-22 11:00", "t": 37.5, "med": "нурофен", "not
 check("med пишется и читается", db.load_all()[0]["med"] == "нурофен")
 db.save_all([{"dt": "2026-11-22 11:00", "t": 37.5, "note": ""}])
 check("med не теряется, если UI его не передал", db.load_all()[0]["med"] == "нурофен")
+
+# --- 8б. med_name: текст из поля «Другое» ---
+db.save_all([{"dt": "2026-11-22 11:30", "t": 37.8, "med": "другое", "med_name": "нальдим", "note": ""}])
+row = db.load_all()[0]
+check("med_name пишется и читается", row["med"] == "другое" and row["med_name"] == "нальдим")
+db.save_all([{"dt": "2026-11-22 11:30", "t": 37.8, "med": "другое", "note": ""}])
+check("med_name не теряется, если UI его не передал", db.load_all()[0]["med_name"] == "нальдим")
+check("normalize_record проносит med_name",
+      normalize_record({"dt": "2026-11-22 11:45", "t": 37.6, "med": "другое", "med_name": "панадол"})["med_name"] == "панадол")
+check("normalize_record: пустой med_name -> None",
+      normalize_record({"dt": "2026-11-22 11:45", "t": 37.6, "med": "другое", "med_name": "   "})["med_name"] is None)
 
 # --- 9. «Очистить всё» ---
 check("clear вернул число удалённых", db.clear() == 1)
@@ -185,13 +199,51 @@ db.close()
 db = Storage.open(DB_PATH)
 rows = db.load_all()
 check("после переоткрытия файла запись на месте", len(rows) == 1 and rows[0]["note"] == "до перезапуска")
-check("после переоткрытия схема не сломалась", db._conn.execute("PRAGMA user_version").fetchone()[0] == 1)
+check("после переоткрытия схемы не сломалась", db._conn.execute("PRAGMA user_version").fetchone()[0] == 2)
 
 # --- 15. Второе открытие того же файла не создаёт дублей таблицы ---
 db.close()
 db = Storage.open(DB_PATH)
 check("повторное открытие сохранило данные", db.count() == 1)
 db.close()
+
+# --- 16. Живая база v1 -> v2 (как после обновления APK: данные на месте) ---
+OLD_DB = os.path.join(TMP_DIR, "kidtemp-v1.db")
+conn = sqlite3.connect(OLD_DB)
+conn.executescript(
+    "CREATE TABLE entries ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " dt TEXT NOT NULL, temp REAL NOT NULL, med TEXT,"
+    " note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL"
+    ");"
+    "CREATE INDEX idx_entries_dt ON entries(dt);"
+    "PRAGMA user_version = 1;"
+    "INSERT INTO entries (dt, temp, med, note, created_at)"
+    " VALUES ('2026-11-10 08:00', 38.2, 'нурофен', 'старая база', '2026-11-10 08:01:00');"
+)
+conn.commit()
+conn.close()
+
+old_db = Storage.open(OLD_DB)
+with old_db._lock:
+    old_version = old_db._conn.execute("PRAGMA user_version").fetchone()[0]
+    old_columns = {r["name"] for r in old_db._conn.execute("PRAGMA table_info(entries)")}
+check("старая база v1 поднята до v2", old_version == 2)
+check("в старой базе появилась колонка med_name", "med_name" in old_columns)
+old_rows = old_db.load_all()
+check("старые записи при миграции не потерялись",
+      len(old_rows) == 1 and old_rows[0]["note"] == "старая база" and old_rows[0]["med"] == "нурофен")
+check("старая запись читается с пустым med_name", old_rows[0]["med_name"] is None)
+check("в мигрированную базу пишется med_name",
+      old_db.add({"dt": "2026-11-10 09:00", "t": 37.9, "med": "другое",
+                  "med_name": "нальдим", "note": ""}) is not None)
+check("med_name читается из мигрированной базы", old_db.load_all()[0]["med_name"] == "нальдим")
+old_db.close()
+
+old_db = Storage.open(OLD_DB)
+check("повторное открытие мигрированной базы не падает и не задваивает",
+      old_db.count() == 2 and old_db.load_all()[0]["med_name"] == "нальдим")
+old_db.close()
 
 # уборка: файлы базы во временном каталоге
 shutil.rmtree(TMP_DIR, ignore_errors=True)

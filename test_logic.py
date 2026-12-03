@@ -159,6 +159,99 @@ check("подсказка: парацетамол можно с 21:30 (чере�
 lines = med_status_lines(only_nurofen, datetime(2026, 9, 22, 22, 0))
 check("прошло 4 ч — парацетамол можно", "Уже можно" in lines[1])
 
+# --- чипы препарата (вариант A): препарат хранится отдельным полем ---
+from logic import (
+    DAY_TODAY, DAY_YESTERDAY, auto_day_for_time, day_hint, fill_med_from_notes,
+    history_rows, med_cards, med_label, other_med_hint, other_med_warning, record_med,
+)
+
+check("бренд «цефекон» -> парацетамол", record_med({"med": "другое", "med_name": "цефекон"}) == "парацетамол")
+check("бренд «эффералган» -> парацетамол", record_med({"med": "другое", "med_name": "Эффералган"}) == "парацетамол")
+check("бренд «панадол бэби» -> парацетамол", record_med({"med": "другое", "med_name": "панадол бэби"}) == "парацетамол")
+check("незнакомое название -> None (интервал не выдумываем)",
+      record_med({"med": "другое", "med_name": "нальдим"}) is None)
+
+check("явный чип важнее заметки",
+      record_med({"med": "парацетамол", "note": "дали нурофен"}) == "парацетамол")
+check("чип «нет» перебивает заметку", record_med({"med": "нет", "note": "дали нурофен"}) is None)
+check("«другое» + панадол узнан", record_med({"med": "другое", "med_name": "панадол", "note": ""}) == "парацетамол")
+check("старая запись без чипа — по заметке", record_med({"note": "дали нурофен"}) == "нурофен")
+check("старая запись без упоминания — None", record_med({"note": "просто измерили"}) is None)
+
+warn_now = datetime(2026, 9, 22, 13, 0)
+fresh_other = [{"dt": "2026-09-22 12:20", "t": 38.0, "med": "другое", "med_name": "нальдим", "note": ""}]
+warn = other_med_warning(fresh_other, warn_now)
+check("предупреждение про свежее нераспознанное «другое»",
+      warn is not None and "12:20" in warn and "нальдим" in warn and "проверьте состав" in warn)
+check("предупреждение без названия",
+      "без названия" in other_med_warning(
+          [{"dt": "2026-09-22 12:20", "t": 38.0, "med": "другое", "med_name": "  ", "note": ""}], warn_now))
+check("распознанное «другое» (панадол) — без предупреждения",
+      other_med_warning(
+          [{"dt": "2026-09-22 12:20", "t": 38.0, "med": "другое", "med_name": "панадол", "note": ""}], warn_now) is None)
+check("«другое» старше 4 ч — без предупреждения",
+      other_med_warning(
+          [{"dt": "2026-09-22 08:50", "t": 38.0, "med": "другое", "med_name": "нальдим", "note": ""}], warn_now) is None)
+check("«другое» из будущего — без предупреждения",
+      other_med_warning(
+          [{"dt": "2026-09-22 14:00", "t": 38.0, "med": "другое", "med_name": "нальдим", "note": ""}], warn_now) is None)
+check("подсказка в поле «Другое»: узнан",
+      other_med_hint("нурофен") == "понял как нурофен — интервал посчитаю")
+check("подсказка в поле «Другое»: не узнан", other_med_hint("нальдим") is None)
+
+check("подпись истории: чип", med_label({"med": "парацетамол", "note": ""}) == "парацетамол")
+check("подпись истории: «другое»", med_label({"med": "другое", "med_name": "нальдим"}) == "другое: нальдим")
+check("подпись истории: «другое» без названия", med_label({"med": "другое", "med_name": ""}) == "другое")
+check("подпись истории: «нет» -> None", med_label({"med": "нет", "note": "дали нурофен"}) is None)
+check("подпись истории: старая запись по заметке", med_label({"note": "дали нурофен"}) == "нурофен")
+
+legacy = [{"dt": "2026-09-21 10:00", "t": 38.0, "note": "дали нурофен, вялость"}]
+filled = fill_med_from_notes(legacy)
+check("старая заметка получила med", filled[0]["med"] == "нурофен")
+check("заметка при этом не переписана", filled[0]["note"] == "дали нурофен, вялость")
+explicit_none = [{"dt": "2026-09-21 11:00", "t": 37.9, "med": None, "note": "дали нурофен"}]
+check("явный None (чип «нет») не перезаписывается", fill_med_from_notes(explicit_none)[0]["med"] is None)
+explicit_chip = [{"dt": "2026-09-21 12:00", "t": 37.8, "med": "парацетамол", "note": "нурофен"}]
+check("явный чип не перезаписывается", fill_med_from_notes(explicit_chip)[0]["med"] == "парацетамол")
+
+# карточки: «Другое» и «нет» участвуют в интервалах так же, как чипы
+other_cards = med_cards(
+    [{"dt": "2026-09-22 12:30", "t": 38.0, "med": "другое", "med_name": "панадол", "note": ""}],
+    datetime(2026, 9, 22, 13, 0))
+by_name = {c["name"]: c for c in other_cards}
+check("«другое» распознано как парацетамол — приём учтён",
+      by_name["парацетамол"]["given_at"] == "12:30" and by_name["парацетамол"]["ok"] is False
+      and by_name["парацетамол"]["status"] == "нельзя ещё 3 ч 30 мин")
+check("нурофен после «другого» — перекрёстный интервал",
+      by_name["нурофен"]["status"] == "можно с 16:30" and by_name["парацетамол"]["ok"] is False)
+unknown_cards = med_cards(
+    [{"dt": "2026-09-22 12:30", "t": 38.0, "med": "другое", "med_name": "нальдим", "note": ""}],
+    datetime(2026, 9, 22, 13, 0))
+check("нераспознанное «другое» интервалы не трогает",
+      [(c["name"], c["status"]) for c in unknown_cards]
+      == [("парацетамол", "можно сейчас"), ("нурофен", "можно сейчас")])
+net_cards = med_cards(
+    [{"dt": "2026-09-22 12:30", "t": 38.0, "med": "нет", "note": "дали нурофен"}],
+    datetime(2026, 9, 22, 13, 0))
+check("чип «нет» перебивает заметку и в карточках",
+      [c["status"] for c in net_cards] == ["можно сейчас", "можно сейчас"])
+
+hrow_other = history_rows(
+    [{"dt": "2026-09-22 12:30", "t": 38.0, "med": "другое", "med_name": "нальдим", "note": ""}],
+    now=datetime(2026, 9, 22, 13, 0))[0]
+check("история: «другое» подписано названием",
+      hrow_other["med"] is None and hrow_other["med_label"] == "другое: нальдим")
+
+# --- чипы Сегодня/Вчера и авто-дата ---
+dnow = datetime(2026, 12, 3, 9, 0)
+check("авто: «23:40» -> Вчера", auto_day_for_time("23:40", dnow) == DAY_YESTERDAY)
+check("авто: «08:00» -> Сегодня", auto_day_for_time("08:00", dnow) == DAY_TODAY)
+check("авто: пустое время -> чип не подсвечен", auto_day_for_time("", dnow) is None)
+check("подсказка «Вчера»", day_hint("23:40", DAY_YESTERDAY, dnow) == "запишется: вчера, 23:40")
+check("подсказка «Сегодня» не нужна", day_hint("23:40", DAY_TODAY, dnow) is None)
+check("подсказка «Вчера» без времени", day_hint("", DAY_YESTERDAY, dnow) == "запишется: вчера, 09:00")
+check("подсказка «Вчера» с мусорным временем", day_hint("когда", DAY_YESTERDAY, dnow) is None)
+
 # --- время записи: задним числом и правка ---
 from logic import parse_time_hhmm, record_datetime, replace_time
 
@@ -209,7 +302,10 @@ check("«19.00» в правке -> 19:00",
 now = datetime(2026, 11, 22, 18, 0)
 check("пустое время -> сейчас", record_datetime("", now) == "2026-11-22 18:00")
 check("задним числом 15:40", record_datetime("15:40", now) == "2026-11-22 15:40")
-check("время из будущего -> None", record_datetime("23:50", now) is None)
+check("время из будущего в авто-режиме -> вчера", record_datetime("23:50", now) == "2026-11-21 23:50")
+check("явно «Сегодня» + будущее время -> сегодня", record_datetime("23:50", now, DAY_TODAY) == "2026-11-22 23:50")
+check("явно «Вчера» -> вчера", record_datetime("15:40", now, DAY_YESTERDAY) == "2026-11-21 15:40")
+check("«Вчера» без времени -> вчера в это же время", record_datetime("", now, DAY_YESTERDAY) == "2026-11-21 18:00")
 check("мусорное время -> None", record_datetime("когда-то", now) is None)
 
 check("правка времени: дата сохраняется", replace_time("2026-11-21 20:00", "21:30", now) == "2026-11-21 21:30")
@@ -334,8 +430,10 @@ check("парацетамол: нельзя ещё 1 ч 40 мин (чередо�
 one_med = med_cards([{"dt": "2026-11-25 21:40", "t": 38.0, "note": "нурофен 5 мл"}], now)
 check("препарат, которого не давали — карточка-подсказка",
       one_med[0]["given_at"] == "21:40" and one_med[1]["given_at"] is None)
-check("без лекарств в заметках — карточек нет",
-      med_cards([{"dt": "2026-11-25 21:40", "t": 38.0, "note": ""}], now) == [])
+check("без лекарств — обе карточки всё равно видны",
+      [(c["name"], c["status"], c["ok"]) for c in med_cards(
+          [{"dt": "2026-11-25 21:40", "t": 38.0, "note": ""}], now)]
+      == [("парацетамол", "можно сейчас", True), ("нурофен", "можно сейчас", True)])
 
 # --- блокер 4: статусы карточек «уже можно» / «нельзя ещё» ---
 old_dose = med_cards([{"dt": "2026-11-21 10:00", "t": 38.0, "note": "парацетамол"}], now)
