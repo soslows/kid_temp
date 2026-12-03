@@ -30,36 +30,36 @@ def parse_temperature(text):
         return None
     if not 30.0 <= value <= 45.0:
         return None
-    return value
+    # Одно правило на поле и запись (ревью 0.3.4): температура хранится с одним
+    # знаком после запятой. В поле больше трёх цифр не набрать, но копия из CSV
+    # или старые данные могут прийти как «36,65» — округляем, а не копим хвост.
+    return round(value, 1)
 
 
 def normalize_temperature_input(text):
-    """Живая нормализация поля температуры: точка -> запятая, цифры и ОДНА запятая.
+    """Живая нормализация поля температуры: точка -> запятая, не больше «xx,x».
 
     «36.6» -> «36,6». Мусор выкидываем, второй и следующие разделители — тоже.
     Пусто -> пусто.
 
     Слитная запись с цифровой клавиатуры (там нет запятой) чинится на лету,
-    не дожидаясь сохранения: три цифры и больше без разделителя -> запятая после
-    второй («366» -> «36,6», «3665» -> «36,65»). Так тестировщик видит в поле то же,
-    что потом попадёт в запись (жалоба с приёмки 0.3.3: «в поле висит 366»).
-    Запятая раньше второй цифры не ставится: «3,66» набрать нельзя — температура
-    ребёнка всегда двузначная, а «3,66» всё равно отсеет проверка диапазона.
+    не дожидаясь сохранения: цифры без разделителя -> запятая после второй
+    («366» -> «36,6»). Четвёртую цифру НЕ принимаем: в поле остаётся ровно то,
+    что сохранит parse_temperature — «xx,x» с одним знаком. Раньше поле
+    показывало «36,65», а в историю уходило «36,6»: человек видел одно число,
+    а сохранялось другое (ревью 0.3.4). Запятая раньше второй цифры не ставится:
+    «3,66» набрать нельзя — температура ребёнка всегда двузначная.
     """
     if not text:
         return ""
-    out = []
-    separator_seen = False
-    for char in str(text):
-        if char in "0123456789":
-            out.append(char)
-        elif char in ".," and not separator_seen and len(out) >= 2:
-            separator_seen = True
-            out.append(",")
-    fixed = "".join(out)
-    if not separator_seen and len(fixed) >= 3:
-        fixed = fixed[:2] + "," + fixed[2:]
-    return fixed
+    raw = str(text)
+    digits = [ch for ch in raw if ch in "0123456789"]
+    if len(digits) >= 3:
+        return digits[0] + digits[1] + "," + digits[2]
+    if len(digits) == 2 and raw[-1:] in (".", ","):
+        # «36,» — человек уже поставил разделитель, дробную цифру он наберёт следом
+        return digits[0] + digits[1] + ","
+    return "".join(digits)
 
 
 def normalize_time_input(text):
@@ -84,12 +84,17 @@ def normalize_time_input(text):
             minutes = "".join(ch for ch in minutes_part if ch in "0123456789")
             if not hours and not minutes:
                 return ""
+            # час всегда двузначный: «9:30» -> «09:30» (ревью 0.3.4) — иначе строки
+            # сортируются неверно и человек видит разный формат в поле и в истории
+            if len(hours) == 1:
+                hours = "0" + hours
             return hours + ":" + minutes
     digits = "".join(ch for ch in raw if ch in "0123456789")
     if len(digits) == 4 and parse_time_hhmm(digits) is not None:
-        return "{}:{}".format(int(digits[:2]), digits[2:])
+        # без int(): «0930» -> «09:30», а не «9:30»
+        return "{}:{}".format(digits[:2], digits[2:])
     if len(digits) == 3 and int(digits[:2]) > 23 and parse_time_hhmm(digits) is not None:
-        return "{}:{}".format(int(digits[:1]), digits[1:])
+        return "0{}:{}".format(digits[:1], digits[1:])
     return digits
 
 

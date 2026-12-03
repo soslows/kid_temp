@@ -1,6 +1,7 @@
 # test_logic.py — проверки вычислений (запуск: python test_logic.py).
 # Простые проверки на assert, без pytest — как договорились в контракте.
 
+import os
 import sys
 
 from logic import compute_stats, format_datetime, format_temperature, parse_temperature, sort_records
@@ -38,14 +39,30 @@ from logic import normalize_temperature_input, normalize_time_input
 check("ввод «36.6» -> в поле «36,6»", normalize_temperature_input("36.6") == "36,6")
 # слитная запись с цифровой клавиатуры чинится прямо в поле, не на сохранении
 check("ввод «366» -> в поле сразу «36,6»", normalize_temperature_input("366") == "36,6")
-check("после «36,6» дописали «5» -> «36,65»", normalize_temperature_input("3665") == "36,65")
+check("после «36,6» дописали «5» -> «36,6» (4-ю цифру поле не принимает: сохранится ровно то, что видно)", normalize_temperature_input("3665") == "36,6")
 check("ввод «38» -> «38» (две цифры не трогаем)", normalize_temperature_input("38") == "38")
 check("«3,66» не набрать: запятая раньше второй цифры отбрасывается", normalize_temperature_input("3,66") == "36,6")
 check("запятая после двух цифр остаётся", normalize_temperature_input("36,6") == "36,6")
 check("лишняя точка в конце не мешает", normalize_temperature_input("36,6.") == "36,6")
-check("второй разделитель отбрасываем, цифры остаются", normalize_temperature_input("36.6.6") == "36,66")
+check("второй разделитель отбрасываем, хвост обрезаем", normalize_temperature_input("36.6.6") == "36,6")
+check("вставка «36,65» -> «36,6» (одно правило: один знак после запятой)", normalize_temperature_input("36,65") == "36,6")
+check("недонабранное «36,» не теряет запятую", normalize_temperature_input("36,") == "36,")
 check("пусто -> пусто", normalize_temperature_input("") == "")
 check("мусор выкидываем", normalize_temperature_input("3a6!6") == "36,6")
+
+# правило одно на поле и запись: законченное «xx,x» сохраняется ровно так, как показано
+for typed in ("366", "3665", "36666", "385", "38,5", "445", "3,66", "36,65"):
+    shown = normalize_temperature_input(typed)
+    parsed = parse_temperature(shown)
+    check(
+        "поле «{}» и запись совпадают (набрано «{}»)".format(shown, typed),
+        parsed is not None and format_temperature(parsed) == shown,
+    )
+
+# 4 цифры в parse_temperature по-прежнему не угадываем (это «3665», а не «36,65»)
+check("«3665» не превращается в 36.65", parse_temperature("3665") is None)
+check("«36,65» округляется до 36.6, а не копится хвостом", parse_temperature("36,65") == 36.6)
+check("«36,64» -> 36.6", parse_temperature("36,64") == 36.6)
 
 # --- format_temperature ---
 check("38.5 -> «38,5»", format_temperature(38.5) == "38,5")
@@ -174,7 +191,12 @@ check("«9:5» -> «09:05»", parse_time_hhmm("9:5") == "09:05")
 check("«2400» -> None (часов 24 не бывает)", parse_time_hhmm("2400") is None)
 check("«2570» -> None (минут 70 не бывает)", parse_time_hhmm("2570") is None)
 check("ввод «1445» -> в поле «14:45»", normalize_time_input("1445") == "14:45")
-check("ввод «930» -> в поле «9:30»", normalize_time_input("930") == "9:30")
+check("ввод «930» -> в поле «09:30» (час двузначный)", normalize_time_input("930") == "09:30")
+check("ввод «945» -> в поле «09:45»", normalize_time_input("945") == "09:45")
+check("ввод «0930» -> в поле «09:30» (ведущий ноль не теряем)", normalize_time_input("0930") == "09:30")
+check("ввод «9:30» -> в поле «09:30»", normalize_time_input("9:30") == "09:30")
+check("ввод «9:5» -> в поле «09:5» (минуты человек ещё набирает)", normalize_time_input("9:5") == "09:5")
+check("ввод «0:30» -> в поле «00:30»", normalize_time_input("0:30") == "00:30")
 check("ввод «19.00» -> в поле «19:00»", normalize_time_input("19.00") == "19:00")
 check("ввод «19,00» -> в поле «19:00»", normalize_time_input("19,00") == "19:00")
 check("недонабранное «144» не превращаем в «1:44»", normalize_time_input("144") == "144")
@@ -372,6 +394,15 @@ check("график: пусто без записей", chart_bars([], now) == (
 check("график: старые записи не попадают",
       chart_bars([{"dt": "2026-11-24 10:00", "t": 38.0, "note": ""}], now)[1] is None)
 check("график: высоты в диапазоне 0..1", all(0.0 <= b["height"] <= 1.0 for b in bars))
+
+# --- страховка от возврата временного каталога и SQLite в вебе (0.3.4) ---
+# Симптом, который ловим: на вебе база создавалась в tempfile.gettempdir(),
+# записи «сохранялись» и исчезали при перезагрузке страницы.
+_main_source = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py"), encoding="utf-8").read()
+check("main.py не использует tempfile как путь базы", "import tempfile" not in _main_source and "gettempdir" not in _main_source)
+check("main.py не берёт FLET_APP_STORAGE_DATA как путь базы", 'os.environ.get("FLET_APP_STORAGE_DATA")' not in _main_source)
+check("get_storage в вебе сразу уходит на JSON (page.web)", "if page.web:" in _main_source)
+check("режим хранилища виден в настройках", "хранилище: резервный режим" in _main_source)
 
 print()
 print("Все проверки пройдены.")

@@ -15,7 +15,6 @@
 import asyncio
 import json
 import os
-import tempfile
 from datetime import datetime, timedelta
 
 import flet as ft
@@ -338,13 +337,17 @@ def main(page: ft.Page):
 
     # ---------------- хранилище ----------------
     #
-    # Записи живут в SQLite (storage.py): файл kidtemp.db в каталоге документов
-    # приложения — он переживает обновление APK (adb install -r).
-    # Старый JSON в SharedPreferences (ключ kidtemp_entries) один раз переносится
-    # в базу при первом запуске новой версии и НЕ удаляется — остаётся страховкой.
-    # Если SQLite недоступен (например, в веб-предпросмотре), приложение продолжает
-    # работать на прежнем JSON-хранилище, а не падает на старте.
-    storage_state = {"db": None, "failed": False, "lock": None}
+    # Android: записи в SQLite (storage.py) — файл kidtemp.db в каталоге документов
+    # приложения; он переживает обновление APK (adb install -r).
+    # Веб: SQLite не используем вовсе (0.3.4). В браузере системного каталога
+    # приложения нет, база создавалась во временной папке и молча теряла записи
+    # (android-only API бросает FletUnsupportedPlatformException). Здесь работает
+    # прежнее JSON-хранилище в localStorage (ключ kidtemp_entries), как в 0.3.2.
+    # Старый JSON на Android один раз переносится в базу (флаг sqlite_migrated)
+    # и остаётся страховкой. Если база на устройстве не открылась — тоже JSON,
+    # но это видно в настройках строкой «хранилище: резервный режим».
+    # Временный каталог (tempfile/FLET_APP_STORAGE_DATA) как путь базы не используется.
+    storage_state = {"db": None, "failed": False, "mode": "unknown", "lock": None, "paths": None}
 
     def storage_lock():
         """Блокировка на первое открытие базы: два одновременных вызова не создадут два соединения."""
@@ -352,14 +355,25 @@ def main(page: ft.Page):
             storage_state["lock"] = asyncio.Lock()
         return storage_state["lock"]
 
-    async def storage_path():
-        """Путь к файлу базы. Каталог документов приложения; в вебе — временный."""
-        try:
+    def storage_paths():
+        """Сервис StoragePaths — ровно один объект на запуск приложения.
+
+        В page.services он попадает один раз: прежний код создавал новый сервис
+        на каждый вызов storage_path() и копил их в списке (замечание ревью 0.3.4).
+        """
+        if storage_state["paths"] is None:
             paths = ft.StoragePaths()
             page.services.append(paths)
-            directory = await paths.get_application_documents_directory()
-        except Exception:
-            directory = os.environ.get("FLET_APP_STORAGE_DATA") or tempfile.gettempdir()
+            storage_state["paths"] = paths
+        return storage_state["paths"]
+
+    async def storage_path():
+        """Путь к файлу базы на устройстве: каталог документов приложения.
+
+        В вебе не вызывается вовсе (см. get_storage). Подмены каталога на временный
+        нет ни в одном случае: тихая потеря записей дороже, чем честный JSON-фолбэк.
+        """
+        directory = await storage_paths().get_application_documents_directory()
         os.makedirs(directory, exist_ok=True)
         return os.path.join(directory, DB_FILENAME)
 
@@ -377,7 +391,15 @@ def main(page: ft.Page):
         # старый ключ остаётся на месте — страховка, как требует наряд
 
     async def get_storage():
-        """Открывает базу один раз за запуск. None — значит, работаем на JSON-фолбэке."""
+        """Открывает базу один раз за запуск. None — работаем на JSON-хранилище.
+
+        None бывает в двух случаях, и они различимы в настройках (storage_state["mode"]):
+        - веб (page.web): так и надо, данные в localStorage — «web»;
+        - устройство, база не открылась: резервный режим — «fallback».
+        """
+        if page.web:
+            storage_state["mode"] = "web"
+            return None
         if storage_state["db"] is not None or storage_state["failed"]:
             return storage_state["db"]
         async with storage_lock():
@@ -386,10 +408,14 @@ def main(page: ft.Page):
             try:
                 db = await asyncio.to_thread(Storage.open, await storage_path())
                 await migrate_legacy_json(db)
-            except Exception:
+            except Exception as exc:
                 storage_state["failed"] = True
+                storage_state["mode"] = "fallback"
+                # в logcat (adb logcat -s flutter) видно, почему включился резерв
+                print("kidtemp: база не открылась, резервный режим — {}: {}".format(type(exc).__name__, exc))
                 return None
             storage_state["db"] = db
+            storage_state["mode"] = "sqlite"
             return db
 
     async def load_records():
@@ -1284,6 +1310,22 @@ def main(page: ft.Page):
         page.pop_dialog()
         page.show_dialog(health_dialog())
 
+    def storage_line():
+        """Мелкая строка в настройках: где лежат записи и не ушли ли они в резерв.
+
+        Владелица не программист: молчаливый фолбэк — это то, что однажды уже
+        стоило потери истории, поэтому режим хранилища видно в интерфейсе.
+        В вебе строка честно говорит, что записи живут в браузере (localStorage).
+        """
+        mode = storage_state["mode"]
+        if mode == "fallback":
+            return ft.Text("хранилище: резервный режим", size=11, color=ERROR)
+        if mode == "web":
+            return ft.Text("хранилище: браузер (записи в этом браузере)", size=11, color=TEXT3)
+        if mode == "sqlite":
+            return ft.Text("хранилище: база данных на устройстве", size=11, color=TEXT3)
+        return ft.Text("хранилище: проверяется…", size=11, color=TEXT3)
+
     def open_settings(e):
         """Шестерёнка: копия записей и очистка — долой из основного экрана."""
         page.show_dialog(
@@ -1337,6 +1379,7 @@ def main(page: ft.Page):
                             on_click=ask_clear,
                             style=ft.ButtonStyle(color=ERROR),
                         ),
+                        storage_line(),
                     ],
                     tight=True,
                     spacing=10,
