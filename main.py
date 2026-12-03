@@ -321,25 +321,27 @@ def main(page: ft.Page):
     # --- лекарство и дата записи: слоты, которые перерисовываются без пересборки формы ---
     # Название нужно только для чипа «Другое»; для остальных поле скрыто.
     field_med_name = ft.TextField(
-        label="Название лекарства",
+        label="Название препарата",
         hint_text="например, нальдим",
         visible=False,
         on_change=lambda e: on_med_name_change(e),
         **field_style(),
     )
     text_med_hint = ft.Text("", size=12, color=TEXT3, visible=False)
+    text_med_name_error = ft.Text("", size=12, color=WARN, visible=False)
     med_row_slot = ft.Row(spacing=8, wrap=True, run_spacing=8)
     day_row_slot = ft.Row(spacing=8, wrap=True, run_spacing=8)
     text_day_hint = ft.Text("", size=12, color=TEXT3, visible=False)
 
     field_edit_med_name = ft.TextField(
-        label="Название лекарства",
+        label="Название препарата",
         hint_text="например, нальдим",
         visible=False,
         on_change=lambda e: on_edit_med_name_change(e),
         **field_style(),
     )
     text_edit_med_hint = ft.Text("", size=12, color=TEXT3, visible=False)
+    text_edit_med_name_error = ft.Text("", size=12, color=WARN, visible=False)
     edit_med_row_slot = ft.Row(spacing=8, wrap=True, run_spacing=8)
 
     field_edit_temp = ft.TextField(
@@ -612,12 +614,14 @@ def main(page: ft.Page):
 
     # --- чипы выбора: препарат и «Сегодня/Вчера» ---
     MED_CHOICES = [
-        ("нет", "Нет"),
-        ("парацетамол", "Парацетамол"),
         ("нурофен", "Нурофен"),
+        ("парацетамол", "Парацетамол"),
         ("другое", "Другое"),
+        ("нет", "Не давал(а)"),
     ]
     DAY_CHOICES = [(DAY_TODAY, "Сегодня"), (DAY_YESTERDAY, "Вчера")]
+    MED_OTHER_NOTE = ("если в составе парацетамол или ибупрофен — лучше отметить "
+                      "их чипом, иначе интервал не посчитается")
 
     def choice_buttons(options, selected, on_pick):
         """Кнопки-чипы с одним выбранным значением (препарат, день записи)."""
@@ -649,6 +653,8 @@ def main(page: ft.Page):
         hint = other_med_hint(field_med_name.value) if state["form_med"] == "другое" else None
         text_med_hint.value = hint or ""
         text_med_hint.visible = bool(hint)
+        text_med_name_error.value = ""
+        text_med_name_error.visible = False
 
     def on_med_name_change(e):
         """Живая подсказка: узнали бренд — интервал посчитаем, нет — просто запомним."""
@@ -656,6 +662,9 @@ def main(page: ft.Page):
             hint = other_med_hint(field_med_name.value)
             text_med_hint.value = hint or ""
             text_med_hint.visible = bool(hint)
+            if (field_med_name.value or "").strip():
+                text_med_name_error.value = ""
+                text_med_name_error.visible = False
             page.update()
 
     def effective_form_day():
@@ -686,12 +695,17 @@ def main(page: ft.Page):
         hint = other_med_hint(field_edit_med_name.value) if state["edit_med"] == "другое" else None
         text_edit_med_hint.value = hint or ""
         text_edit_med_hint.visible = bool(hint)
+        text_edit_med_name_error.value = ""
+        text_edit_med_name_error.visible = False
 
     def on_edit_med_name_change(e):
         if state["edit_med"] == "другое":
             hint = other_med_hint(field_edit_med_name.value)
             text_edit_med_hint.value = hint or ""
             text_edit_med_hint.visible = bool(hint)
+            if (field_edit_med_name.value or "").strip():
+                text_edit_med_name_error.value = ""
+                text_edit_med_name_error.visible = False
             page.update()
 
     def record_button():
@@ -859,7 +873,11 @@ def main(page: ft.Page):
         ]
         meds = meds_list(records, now)
         if meds is not None:
-            blocks.append(section("Лекарства", [meds]))
+            blocks.append(section("Лекарства", [
+                ft.Text("Отметьте препарат при записи — покажу, когда подойдёт время следующей дозы.",
+                        size=12.5, color=TEXT3),
+                meds,
+            ]))
         if not records:
             # карточки лекарств видны всегда (решение 01.12), даже до первого измерения
             return blocks
@@ -905,8 +923,10 @@ def main(page: ft.Page):
                     ft.Divider(height=1, color=DIVIDER),
                     section_title("Лекарство"),
                     med_row_slot,
+                    ft.Text(MED_OTHER_NOTE, size=11.5, color=TEXT3),
                     field_med_name,
                     text_med_hint,
+                    text_med_name_error,
                     ft.Divider(height=1, color=DIVIDER),
                     chips_groups(state["form_symptoms"], toggle_form),
                     field_note,
@@ -1069,9 +1089,17 @@ def main(page: ft.Page):
             page.update()
             return
 
-        records = await load_records()
         med = state["form_med"]
         med_name = (field_med_name.value or "").strip() if med == "другое" else ""
+        if med == "другое" and not med_name:
+            # без названия «другое» не сохраняем: иначе в истории останется пустая
+            # строка, а предупреждение про состав будет безымянным (решение 01.12)
+            text_med_name_error.value = "Напишите название препарата."
+            text_med_name_error.visible = True
+            page.update()
+            return
+
+        records = await load_records()
         # Вставляем в начало: при одинаковом времени (одна минута) новая запись выше.
         records.insert(0, {
             "dt": dt_str,
@@ -1188,8 +1216,10 @@ def main(page: ft.Page):
                         chips_slot,
                         section_title("Лекарство"),
                         edit_med_row_slot,
+                        ft.Text(MED_OTHER_NOTE, size=11.5, color=TEXT3),
                         field_edit_med_name,
                         text_edit_med_hint,
+                        text_edit_med_name_error,
                         field_edit_note,
                         text_edit_error,
                     ],
@@ -1226,6 +1256,11 @@ def main(page: ft.Page):
         note = note_join(field_edit_note.value, state["edit_symptoms"])
         med = state["edit_med"]
         med_name = (field_edit_med_name.value or "").strip() if med == "другое" else ""
+        if med == "другое" and not med_name:
+            text_edit_med_name_error.value = "Напишите название препарата."
+            text_edit_med_name_error.visible = True
+            page.update()
+            return
         records = await load_records()
         for item in records:
             if item["dt"] == row["dt"] and abs(item["t"] - row["t"]) < 1e-9:

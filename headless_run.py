@@ -235,9 +235,9 @@ async def smoke(page):
         name_field = await _until(
             lambda: next((x for x in _walk(page)
                           if type(x).__name__ == "TextField"
-                          and getattr(x, "label", "") == "Название лекарства"
+                          and getattr(x, "label", "") == "Название препарата"
                           and getattr(x, "visible", False)), None), 5)
-        assert name_field is not None, "поле «Название лекарства» не появилось"
+        assert name_field is not None, "поле «Название препарата» не появилось"
         name_field.value = "панадол"
         name_field.on_change(None)
         await asyncio.sleep(0.3)
