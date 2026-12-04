@@ -4,5 +4,13 @@ build/
 restore-*.csv
 # Логи прогонов сборки/тестов — не в репозиторий
 build_apk*.log
+build_*.log
 headless_*.log
 *.bak
+# Рабочий мусор: черновики иконок, скриншоты прогонов, выгрузки базы
+mockup/icons/*
+!mockup/icons/icon_rustore_512.png
+dbpull/
+/*.png
+/*.log
+/*.xml
